@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ScanQuiz - 資料から4択問題を自動生成</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=IBM+Plex+Sans+JP:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" />
+<script src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.24.7/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #EDEAE0; }
+  #root { min-height: 100vh; }
+  #boot-error {
+    display: none;
+    max-width: 480px;
+    margin: 60px auto;
+    padding: 20px;
+    background: #fff;
+    border: 1px solid #E4DFCF;
+    border-radius: 12px;
+    font-family: -apple-system, sans-serif;
+    font-size: 13px;
+    color: #232A44;
+    line-height: 1.7;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="boot-error"></div>
+<script>
+  // 読み込み・実行エラーが発生した場合、白い画面のまま止まらないよう
+  // エラー内容を画面に直接表示する(コンソールを開かなくても原因がわかるように)
+  window.addEventListener("error", function (e) {
+    var box = document.getElementById("boot-error");
+    if (!box) return;
+    box.style.display = "block";
+    box.textContent =
+      "読み込み中にエラーが発生しました:\n\n" +
+      (e.message || "不明なエラー") +
+      (e.filename ? "\n\nfile: " + e.filename + " line: " + e.lineno : "");
+  });
+  window.addEventListener("load", function () {
+    setTimeout(function () {
+      var root = document.getElementById("root");
+      if (root && root.childElementCount === 0) {
+        var box = document.getElementById("boot-error");
+        if (box && box.style.display !== "block") {
+          box.style.display = "block";
+          box.textContent =
+            "画面が表示されませんでした。CDN(jsdelivr.net)への接続がブロックされている可能性があります。\n" +
+            "ブラウザの拡張機能(広告ブロッカー等)を無効にするか、別のネットワークでお試しください。";
+        }
+      }
+    }, 4000);
+  });
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useRef, useEffect, useCallback } = React;
+
+/* ------------------------------------------------------------------
+   アイコン(シンプルな線画SVG。lucideライクな汎用UIアイコンを自作)
+   ------------------------------------------------------------------ */
+const Icon = ({ children, size = 18, color = "currentColor" }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color}
+       strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    {children}
+  </svg>
+);
+const CameraIcon = (p) => (
+  <Icon {...p}>
+    <path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+    <circle cx="12" cy="13" r="3.5" />
+  </Icon>
+);
+const TypeIcon = (p) => (
+  <Icon {...p}>
+    <path d="M5 5h14M12 5v14M9 19h6" />
+  </Icon>
+);
+const XIcon = (p) => (
+  <Icon {...p}>
+    <path d="M6 6l12 12M18 6L6 18" />
+  </Icon>
+);
+const CheckIcon = (p) => (
+  <Icon {...p}>
+    <path d="M5 12.5l4.5 4.5L19 7.5" />
+  </Icon>
+);
+const RotateIcon = (p) => (
+  <Icon {...p}>
+    <path d="M4 10a8 8 0 1 1 2 5.3" />
+    <path d="M4 4v6h6" />
+  </Icon>
+);
+const ChevronRightIcon = (p) => (
+  <Icon {...p}>
+    <path d="M9 5l7 7-7 7" />
+  </Icon>
+);
+const ScanIcon = (p) => (
+  <Icon {...p}>
+    <path d="M4 8V5a1 1 0 0 1 1-1h3M20 8V5a1 1 0 0 0-1-1h-3M4 16v3a1 1 0 0 0 1 1h3M20 16v3a1 1 0 0 1-1 1h-3M3 12h18" />
+  </Icon>
+);
+const KeyIcon = (p) => (
+  <Icon {...p}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M10.5 12.5L19 4M16 7l2 2M13 10l2 2" />
+  </Icon>
+);
+
+/* ------------------------------------------------------------------
+   デザイントークン
+   紙×赤ペン×蛍光マーカーの「採点された答案用紙」の世界観。
+   ------------------------------------------------------------------ */
+const COLOR = {
+  paper: "#F7F4EC",
+  paperLine: "#E4DFCF",
+  ink: "#232A44",
+  inkSoft: "#4A5170",
+  muted: "#8A8C95",
+  highlighter: "#FFD53D",
+  highlighterSoft: "#FFF1B8",
+  pen: "#D64545",
+  penSoft: "#F6D9D3",
+  cardWhite: "#FFFFFF",
+  correct: "#2F8F5B",
+  correctSoft: "#DCEFE1",
+};
+
+const QUESTION_COUNT_MIN = 3;
+const QUESTION_COUNT_MAX = 8;
+const MAX_IMAGES = 8;
+const API_KEY_STORAGE = "scanquiz_api_key";
+
+const SAMPLE_TEXT =
+  "光合成は、植物が光エネルギーを使って二酸化炭素と水からグルコースと酸素を作り出す反応である。この反応は葉緑体のチラコイド膜とストロマで行われる。チラコイド膜では光化学反応が起こり、水が分解されて酸素が発生する。ストロマではカルビン回路が働き、二酸化炭素が固定されてグルコースが合成される。";
+
+/* ------------------------------------------------------------------
+   Anthropic API 呼び出し
+   このデモはブラウザから直接APIを呼びます。訪問者自身のAPIキーを使うため、
+   リポジトリにキーは含まれません(キーは各自のブラウザ内メモリ/localStorageにのみ保存)。
+   ------------------------------------------------------------------ */
+async function generateQuizFromContent({ images, text }, apiKey) {
+  const multiPageNote =
+    images && images.length > 1
+      ? "\n- 資料は" + images.length + "枚の画像に分かれています。すべてのページの内容を合わせて理解した上で問題を作成すること"
+      : "";
+
+  const instruction = `あなたは学習資料から確認テストを作る専門家です。与えられた資料の内容を読み取り、内容の理解度を確認するための4択問題を作成してください。
+
+問題数の決め方:
+- 資料に含まれる独立した重要ポイント(用語・概念・事実など)の数に応じて、${QUESTION_COUNT_MIN}〜${QUESTION_COUNT_MAX}問の範囲で適切な数を自分で判断すること
+- 情報量が少ない資料では少なめ(${QUESTION_COUNT_MIN}問程度)、情報量が多い資料では多め(最大${QUESTION_COUNT_MAX}問)にすること
+- 内容を無理に水増しして問題を増やさないこと。資料にない情報を問題にしないこと
+
+条件:
+- 日本語で作成すること
+- 各問題は資料の重要なポイントを問うこと
+- 選択肢は4つ、正解は1つ
+- explanationは20〜40文字程度で簡潔に${multiPageNote}
+- 次のJSON配列のみを出力すること。前置き、後書き、コードブロック記号(\`\`\`)は一切含めないこと
+
+出力形式:
+[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"explanation":"..."}]`;
+
+  const contentBlocks = [];
+  if (images && images.length > 0) {
+    images.forEach((img) => {
+      contentBlocks.push({
+        type: "image",
+        source: { type: "base64", media_type: img.mediaType || "image/jpeg", data: img.base64 },
+      });
+    });
+    contentBlocks.push({ type: "text", text: instruction });
+  } else {
+    contentBlocks.push({
+      type: "text",
+      text: '資料の内容:\n"""\n' + text + '\n"""\n\n' + instruction,
+    });
+  }
+
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-6",
+      max_tokens: 2000,
+      messages: [{ role: "user", content: contentBlocks }],
+    }),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => "");
+    if (response.status === 401) throw new Error("APIキーが正しくないか無効です。設定を確認してください。");
+    throw new Error("APIエラー: " + response.status + " " + errBody.slice(0, 120));
+  }
+
+  const data = await response.json();
+  const textBlock = (data.content || []).find((b) => b.type === "text");
+  if (!textBlock) throw new Error("応答にテキストが含まれていません");
+
+  const cleaned = textBlock.text.replace(/```json|```/g, "").trim();
+  const parsed = JSON.parse(cleaned);
+  if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("問題の形式が不正です");
+  return parsed;
+}
+
+/* ------------------------------------------------------------------
+   小さな部品
+   ------------------------------------------------------------------ */
+function PhoneChrome({ children }) {
+  return (
+    <div style={{ width: "100%", maxWidth: 400, margin: "0 auto", background: "#111319", borderRadius: 44, padding: 12, boxShadow: "0 30px 60px -20px rgba(20,20,30,0.45)" }}>
+      <div style={{ background: COLOR.paper, borderRadius: 32, overflow: "hidden", minHeight: 700, display: "flex", flexDirection: "column", position: "relative" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 26px 6px", fontFamily: "'IBM Plex Mono', monospace", fontSize: 12, color: COLOR.ink, opacity: 0.6 }}>
+          <span>9:41</span>
+          <span style={{ display: "flex", gap: 4 }}><span>•••</span></span>
+        </div>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function AppHeader({ title, subtitle, right }) {
+  return (
+    <div style={{ padding: "6px 24px 18px", borderBottom: "1px dashed " + COLOR.paperLine, display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
+      <div>
+        <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 26, color: COLOR.ink, lineHeight: 1.15 }}>{title}</div>
+        {subtitle && <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, color: COLOR.muted, marginTop: 4 }}>{subtitle}</div>}
+      </div>
+      {right}
+    </div>
+  );
+}
+
+function PrimaryButton({ children, onClick, icon, disabled, style }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%", padding: "14px 20px", borderRadius: 14, border: "none", background: disabled ? "#C9CCD6" : COLOR.ink, color: "#FFFFFF", fontFamily: "'IBM Plex Sans JP', sans-serif", fontWeight: 600, fontSize: 15, cursor: disabled ? "not-allowed" : "pointer", transition: "transform 0.15s ease, opacity 0.15s ease", ...style }}
+      onMouseDown={(e) => !disabled && (e.currentTarget.style.transform = "scale(0.98)")}
+      onMouseUp={(e) => (e.currentTarget.style.transform = "scale(1)")}
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------
+   APIキー設定モーダル
+   ------------------------------------------------------------------ */
+function ApiKeyModal({ initialKey, onSave, onClose }) {
+  const [value, setValue] = useState(initialKey || "");
+  return (
+    <div style={{ position: "absolute", inset: 0, background: "rgba(35,42,68,0.55)", zIndex: 20, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div style={{ background: COLOR.cardWhite, borderRadius: 16, padding: 20, width: "100%" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 18, color: COLOR.ink }}>APIキーの設定</div>
+          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: COLOR.muted }}><XIcon size={18} /></button>
+        </div>
+        <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12, color: COLOR.muted, lineHeight: 1.6, marginBottom: 12 }}>
+          このデモはあなた自身のAnthropic APIキーで動作します。キーはこの端末のブラウザ内にのみ保存され、開発者や他の訪問者には共有されません。
+          <br />
+          <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer" style={{ color: COLOR.pen }}>console.anthropic.com でキーを発行</a>
+        </div>
+        <input
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="sk-ant-..."
+          style={{ width: "100%", padding: "10px 12px", borderRadius: 10, border: "1.5px solid " + COLOR.paperLine, fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, marginBottom: 14, outline: "none" }}
+        />
+        <PrimaryButton onClick={() => onSave(value.trim())} disabled={value.trim().length < 10}>保存する</PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------
+   ホーム画面(スキャン/入力)
+   ------------------------------------------------------------------ */
+function HomeScreen({ onStart, hasKey, onOpenKeyModal }) {
+  const [mode, setMode] = useState("photo");
+  const [images, setImages] = useState([]);
+  const [pastedText, setPastedText] = useState("");
+  const fileInputRef = useRef(null);
+
+  const handleFiles = (fileList) => {
+    const files = Array.from(fileList || []).slice(0, MAX_IMAGES - images.length);
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result;
+        setImages((prev) => [...prev, { id: Date.now() + "-" + Math.random(), base64: result.split(",")[1], mediaType: file.type || "image/jpeg", previewUrl: result }]);
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const removeImage = (id) => setImages((prev) => prev.filter((img) => img.id !== id));
+
+  const canSubmit = hasKey && ((mode === "photo" && images.length > 0) || (mode === "text" && pastedText.trim().length > 10));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      <AppHeader
+        title="ScanQuiz"
+        subtitle="資料をスキャンするだけで、4択問題ができます"
+        right={
+          <button onClick={onOpenKeyModal} style={{ background: hasKey ? COLOR.correctSoft : COLOR.penSoft, border: "none", borderRadius: 999, width: 34, height: 34, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: hasKey ? COLOR.correct : COLOR.pen, flexShrink: 0 }}>
+            <KeyIcon size={16} />
+          </button>
+        }
+      />
+
+      {!hasKey && (
+        <div style={{ margin: "12px 24px 0", padding: "10px 12px", background: COLOR.penSoft, borderRadius: 10, fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12, color: COLOR.ink }}>
+          右上の鍵アイコンからAPIキーを設定してください
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 8, padding: "16px 24px 0" }}>
+        {[{ key: "photo", label: "写真でスキャン", Icon: CameraIcon }, { key: "text", label: "テキストで試す", Icon: TypeIcon }].map((t) => (
+          <button key={t.key} onClick={() => setMode(t.key)} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 8px", borderRadius: 10, border: "1.5px solid " + (mode === t.key ? COLOR.ink : COLOR.paperLine), background: mode === t.key ? COLOR.ink : "transparent", color: mode === t.key ? "#fff" : COLOR.inkSoft, fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
+            <t.Icon size={15} />
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ flex: 1, padding: "18px 24px 24px", display: "flex", flexDirection: "column", minHeight: 0 }}>
+        {mode === "photo" ? (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+            {images.length === 0 ? (
+              <div onClick={() => fileInputRef.current?.click()} style={{ flex: 1, borderRadius: 18, border: "2px dashed #C7C2AF", background: "rgba(255,255,255,0.5)", display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 10, cursor: "pointer", minHeight: 230 }}>
+                <div style={{ width: 56, height: 56, borderRadius: 999, background: COLOR.highlighterSoft, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <CameraIcon size={24} color={COLOR.ink} />
+                </div>
+                <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 13, color: COLOR.muted, textAlign: "center", padding: "0 30px" }}>
+                  教科書、ノート、プリントなどをタップして撮影・アップロード<br />(複数ページまとめてOK)
+                </div>
+              </div>
+            ) : (
+              <div style={{ flex: 1, overflowY: "auto" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+                  {images.map((img, i) => (
+                    <div key={img.id} style={{ position: "relative", borderRadius: 10, overflow: "hidden", aspectRatio: "1", border: "1px solid " + COLOR.paperLine }}>
+                      <img src={img.previewUrl} alt={"資料ページ" + (i + 1)} style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                      <div style={{ position: "absolute", bottom: 4, left: 4, background: "rgba(35,42,68,0.75)", color: "#fff", fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, padding: "1px 5px", borderRadius: 4 }}>{i + 1}</div>
+                      <button onClick={() => removeImage(img.id)} style={{ position: "absolute", top: 4, right: 4, width: 20, height: 20, borderRadius: 999, border: "none", background: "rgba(35,42,68,0.75)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0 }}>
+                        <XIcon size={11} />
+                      </button>
+                    </div>
+                  ))}
+                  {images.length < MAX_IMAGES && (
+                    <button onClick={() => fileInputRef.current?.click()} style={{ aspectRatio: "1", borderRadius: 10, border: "1.5px dashed #C7C2AF", background: "rgba(255,255,255,0.5)", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: COLOR.inkSoft }}>
+                      <CameraIcon size={18} />
+                    </button>
+                  )}
+                </div>
+                <div style={{ marginTop: 8, fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: COLOR.muted }}>{images.length}枚の資料(最大{MAX_IMAGES}枚)</div>
+              </div>
+            )}
+            <input ref={fileInputRef} type="file" accept="image/*" capture="environment" multiple style={{ display: "none" }} onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
+          </div>
+        ) : (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+            <textarea value={pastedText} onChange={(e) => setPastedText(e.target.value)} placeholder="資料の本文をここに貼り付けてください..." style={{ flex: 1, resize: "none", border: "1.5px solid " + COLOR.paperLine, borderRadius: 14, padding: 14, background: COLOR.cardWhite, fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 13.5, color: COLOR.ink, lineHeight: 1.6, outline: "none" }} />
+            <button onClick={() => setPastedText(SAMPLE_TEXT)} style={{ marginTop: 8, alignSelf: "flex-start", background: "none", border: "none", color: COLOR.pen, fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12, fontWeight: 600, cursor: "pointer", textDecoration: "underline" }}>
+              サンプル文章を試す(光合成)
+            </button>
+          </div>
+        )}
+
+        <div style={{ marginTop: 16 }}>
+          <PrimaryButton icon={<ScanIcon size={17} />} disabled={!canSubmit} onClick={() => onStart(mode === "photo" ? { images } : { text: pastedText.trim() })}>
+            スキャンして問題を作る
+          </PrimaryButton>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------
+   スキャン中画面
+   ------------------------------------------------------------------ */
+function ScanningScreen({ source, error, onRetry }) {
+  return (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "24px 28px", gap: 18 }}>
+      <style>{`
+        @keyframes scanSweep { 0% { transform: translateY(-100%); } 100% { transform: translateY(480%); } }
+        @keyframes scanPulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+      `}</style>
+      {!error ? (
+        <>
+          <div style={{ width: 180, height: 130, borderRadius: 12, background: source?.images?.[0] ? "url(data:" + source.images[0].mediaType + ";base64," + source.images[0].base64 + ")" : COLOR.cardWhite, backgroundSize: "cover", backgroundPosition: "center", position: "relative", overflow: "hidden", border: "1px solid " + COLOR.paperLine, boxShadow: "0 8px 20px -8px rgba(35,42,68,0.25)" }}>
+            {!source?.images?.[0] && (
+              <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 10, fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, color: COLOR.muted, lineHeight: 1.5, overflow: "hidden" }}>
+                {source?.text?.slice(0, 160)}
+              </div>
+            )}
+            {source?.images?.length > 1 && (
+              <div style={{ position: "absolute", bottom: 6, right: 6, background: "rgba(35,42,68,0.75)", color: "#fff", fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, padding: "2px 7px", borderRadius: 999 }}>{source.images.length}枚</div>
+            )}
+            <div style={{ position: "absolute", left: 0, right: 0, height: 3, background: COLOR.highlighter, boxShadow: "0 0 12px 3px " + COLOR.highlighter, animation: "scanSweep 1.6s ease-in-out infinite" }} />
+          </div>
+          <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 19, color: COLOR.ink, animation: "scanPulse 1.6s ease-in-out infinite" }}>資料を読み取っています...</div>
+          <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, color: COLOR.muted, textAlign: "center" }}>AIが重要なポイントを見つけて<br />4択問題を作成中です</div>
+        </>
+      ) : (
+        <>
+          <div style={{ width: 56, height: 56, borderRadius: 999, background: COLOR.penSoft, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <XIcon size={24} color={COLOR.pen} />
+          </div>
+          <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 19, color: COLOR.ink }}>うまく読み取れませんでした</div>
+          <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, color: COLOR.muted, textAlign: "center" }}>{error}</div>
+          <PrimaryButton onClick={onRetry} icon={<RotateIcon size={16} />} style={{ marginTop: 4 }}>もう一度試す</PrimaryButton>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------
+   クイズ画面
+   ------------------------------------------------------------------ */
+function QuizScreen({ questions, onFinish }) {
+  const [index, setIndex] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [record, setRecord] = useState([]);
+
+  const q = questions[index];
+  const letters = ["A", "B", "C", "D"];
+
+  const handleSelect = (i) => { if (selected !== null) return; setSelected(i); };
+
+  const handleNext = () => {
+    const newRecord = [...record, { ...q, chosen: selected, isCorrect: selected === q.correctIndex }];
+    setRecord(newRecord);
+    if (index + 1 < questions.length) { setIndex(index + 1); setSelected(null); }
+    else { onFinish(newRecord); }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      <div style={{ padding: "10px 24px 0" }}>
+        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+          {questions.map((_, i) => (
+            <div key={i} style={{ flex: 1, height: 5, borderRadius: 3, background: i < index ? COLOR.ink : i === index ? COLOR.highlighter : COLOR.paperLine }} />
+          ))}
+        </div>
+        <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, color: COLOR.muted }}>問題 {index + 1} / {questions.length}</div>
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", padding: "14px 24px 20px" }}>
+        <div style={{ background: COLOR.cardWhite, borderRadius: 16, padding: "18px 18px 20px", borderLeft: "4px solid " + COLOR.pen, boxShadow: "0 6px 18px -10px rgba(35,42,68,0.2)", marginBottom: 16 }}>
+          <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 18, color: COLOR.ink, lineHeight: 1.5 }}>{q.question}</div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {q.options.map((opt, i) => {
+            const isSelected = selected === i;
+            const isCorrectOpt = i === q.correctIndex;
+            let bg = COLOR.cardWhite, border = COLOR.paperLine;
+            if (selected !== null) {
+              if (isCorrectOpt) { bg = COLOR.correctSoft; border = COLOR.correct; }
+              else if (isSelected && !isCorrectOpt) { bg = COLOR.penSoft; border = COLOR.pen; }
+            }
+            return (
+              <button key={i} onClick={() => handleSelect(i)} disabled={selected !== null} style={{ display: "flex", alignItems: "center", gap: 12, textAlign: "left", padding: "13px 14px", borderRadius: 12, border: "1.5px solid " + border, background: bg, cursor: selected === null ? "pointer" : "default", fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 13.5, color: COLOR.ink }}>
+                <span style={{ width: 24, height: 24, borderRadius: 999, border: "1.5px solid " + (selected !== null && isCorrectOpt ? COLOR.correct : selected !== null && isSelected ? COLOR.pen : COLOR.inkSoft), display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, fontWeight: 600, flexShrink: 0, background: selected !== null && isCorrectOpt ? COLOR.correct : selected !== null && isSelected ? COLOR.pen : "transparent", color: selected !== null && (isCorrectOpt || isSelected) ? "#fff" : COLOR.inkSoft }}>
+                  {selected !== null && isCorrectOpt ? <CheckIcon size={13} /> : selected !== null && isSelected ? <XIcon size={13} /> : letters[i]}
+                </span>
+                <span style={{ flex: 1 }}>{opt}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {selected !== null && (
+          <div style={{ marginTop: 14, padding: "12px 14px", borderRadius: 12, background: COLOR.highlighterSoft, fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, color: COLOR.inkSoft, lineHeight: 1.6 }}>
+            <span style={{ fontWeight: 700 }}>解説: </span>{q.explanation}
+          </div>
+        )}
+      </div>
+
+      {selected !== null && (
+        <div style={{ padding: "0 24px 22px" }}>
+          <PrimaryButton onClick={handleNext} icon={<ChevronRightIcon size={17} />}>
+            {index + 1 < questions.length ? "次の問題へ" : "結果を見る"}
+          </PrimaryButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------
+   結果画面
+   ------------------------------------------------------------------ */
+function ResultScreen({ record, onRetry, onNewScan }) {
+  const correctCount = record.filter((r) => r.isCorrect).length;
+  const total = record.length;
+  const score = Math.round((correctCount / total) * 100);
+  const stampColor = score >= 80 ? COLOR.correct : score >= 50 ? COLOR.highlighter : COLOR.pen;
+  const stampLabel = score >= 80 ? "よくできました" : score >= 50 ? "もう少し" : "復習しよう";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px 24px" }}>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 26 }}>
+          <div style={{ width: 128, height: 128, borderRadius: 999, border: "5px solid " + stampColor, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", transform: "rotate(-8deg)", marginBottom: 14 }}>
+            <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 34, color: stampColor, lineHeight: 1 }}>{score}</div>
+            <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, color: stampColor }}>点</div>
+          </div>
+          <div style={{ fontFamily: "'Kalam', cursive", fontWeight: 700, fontSize: 20, color: COLOR.ink }}>{stampLabel}</div>
+          <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, color: COLOR.muted, marginTop: 2 }}>{total}問中{correctCount}問正解</div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {record.map((r, i) => (
+            <div key={i} style={{ background: COLOR.cardWhite, borderRadius: 12, padding: "12px 14px", borderLeft: "4px solid " + (r.isCorrect ? COLOR.correct : COLOR.pen) }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, fontWeight: 600, color: COLOR.ink, marginBottom: 4 }}>
+                <span>Q{i + 1}. {r.question}</span>
+                {r.isCorrect ? <CheckIcon size={15} color={COLOR.correct} /> : <XIcon size={15} color={COLOR.pen} />}
+              </div>
+              <div style={{ fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 11.5, color: COLOR.muted }}>正解: {r.options[r.correctIndex]}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div style={{ padding: "0 24px 22px" }}>
+        <PrimaryButton onClick={onRetry} icon={<RotateIcon size={16} />}>もう一度挑戦する</PrimaryButton>
+        <button onClick={onNewScan} style={{ display: "block", width: "100%", marginTop: 10, background: "none", border: "none", color: COLOR.inkSoft, fontFamily: "'IBM Plex Sans JP', sans-serif", fontSize: 12.5, fontWeight: 600, textDecoration: "underline", cursor: "pointer" }}>
+          別の資料をスキャンする
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------
+   ルート
+   ------------------------------------------------------------------ */
+function ScanQuizApp() {
+  const [screen, setScreen] = useState("home");
+  const [source, setSource] = useState(null);
+  const [questions, setQuestions] = useState([]);
+  const [record, setRecord] = useState([]);
+  const [error, setError] = useState(null);
+  const [apiKey, setApiKey] = useState(() => {
+    try { return localStorage.getItem(API_KEY_STORAGE) || ""; } catch (e) { return ""; }
+  });
+  const [showKeyModal, setShowKeyModal] = useState(false);
+
+  const runGeneration = useCallback(async (src) => {
+    setSource(src);
+    setError(null);
+    setScreen("scanning");
+    try {
+      const qs = await generateQuizFromContent(src, apiKey);
+      setQuestions(qs);
+      setScreen("quiz");
+    } catch (e) {
+      setError(e.message || "もう一度お試しいただくか、別の資料でお試しください。");
+    }
+  }, [apiKey]);
+
+  return (
+    <div style={{ padding: "24px 12px", background: "#EDEAE0", minHeight: "100vh" }}>
+      <PhoneChrome>
+        {screen === "home" && (
+          <HomeScreen onStart={runGeneration} hasKey={!!apiKey} onOpenKeyModal={() => setShowKeyModal(true)} />
+        )}
+        {screen === "scanning" && (
+          <ScanningScreen source={source} error={error} onRetry={() => runGeneration(source)} />
+        )}
+        {screen === "quiz" && questions.length > 0 && (
+          <QuizScreen questions={questions} onFinish={(rec) => { setRecord(rec); setScreen("result"); }} />
+        )}
+        {screen === "result" && (
+          <ResultScreen
+            record={record}
+            onRetry={() => { setRecord([]); setScreen("quiz"); }}
+            onNewScan={() => { setScreen("home"); setQuestions([]); setRecord([]); setSource(null); }}
+          />
+        )}
+        {showKeyModal && (
+          <ApiKeyModal
+            initialKey={apiKey}
+            onClose={() => setShowKeyModal(false)}
+            onSave={(key) => {
+              setApiKey(key);
+              try { localStorage.setItem(API_KEY_STORAGE, key); } catch (e) {}
+              setShowKeyModal(false);
+            }}
+          />
+        )}
+      </PhoneChrome>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<ScanQuizApp />);
+</script>
+</body>
+</html>
